@@ -1,109 +1,157 @@
-# Nhận diện ngôn ngữ ký hiệu
+# ViSignLanguage-Detection
 
-Pipeline chính dùng chung một bộ dữ liệu, tiền xử lý, định dạng checkpoint và demo suy luận cho hai mô hình LSTM và GRU. Dataset nguồn là ViSignLanguage-Video trên Hugging Face.
+Nhận diện ngôn ngữ ký hiệu Việt Nam (VSL) từ video bằng landmark MediaPipe và mạng hồi quy **LSTM** / **GRU**. Dự án gồm pipeline xử lý dữ liệu, huấn luyện và so sánh hai mô hình, demo camera, và ứng dụng web (backend FastAPI + frontend) để thử nghiệm realtime hoặc tải video lên.
+
+- **Dữ liệu:** [ViSignLanguage-Video](https://huggingface.co/datasets) (Hugging Face), khoảng 100 lớp ký hiệu.
+- **Đầu vào mô hình:** chuỗi 30 frame × 328 đặc trưng landmark (tay, dáng người) đã chuẩn hoá.
+- **Công bằng khi so sánh:** LSTM và GRU dùng chung dữ liệu, tiền xử lý, split theo group, seed, cấu hình và tiêu chí chọn checkpoint.
+
+## Pipeline
+
+```
+Video ─► Trích landmark ─► Tiền xử lý (30 frame) ─► Chia train/val/test theo group
+                                                         │
+Camera / Video ─► Landmark ─► Tiền xử lý ─► LSTM | GRU ◄─┘ (train, chọn checkpoint theo validation)
+```
+
+## Cấu trúc thư mục
+
+```
+├── scripts/            # Các bước pipeline (00 → 11)
+├── src/slr/            # Trích landmark, tiền xử lý, mô hình, suy luận
+├── backend/            # API FastAPI (app/main.py)
+├── frontend/           # Giao diện web
+├── data/processed/     # Landmark, visign_ready.npz, labels.json, build_report.json
+├── models/             # Checkpoint (*.pt) và model MediaPipe (*.task)
+└── outputs/            # Báo cáo, biểu đồ, kết quả dự đoán
+```
 
 ## Cài đặt
 
+Yêu cầu Python 3.10+ (và Node.js nếu chạy frontend).
+
 ```powershell
 python -m venv .venv
-.venv\Scripts\Activate.ps1
+.venv\Scripts\Activate.ps1          # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
-python scripts/00_download_models.py
+python scripts/00_download_models.py   # tải model MediaPipe (.task) vào models/
 ```
 
-## Pipeline từ dữ liệu đến camera
+## Sử dụng
 
 ### 1. Trích landmark
 
 ```powershell
-python scripts/03_extract_hf_dataset.py --list-only
+python scripts/03_extract_hf_dataset.py --list-only   # xem số video theo split
 python scripts/03_extract_hf_dataset.py --splits train
 ```
 
-Script tải/giải nén dữ liệu nguồn nếu cần và trích các video có nhãn trong split `train` thành mảng landmark `(T, 277)`. `--list-only` xem số video theo split trước khi trích; `--limit 50` chạy thử trên tối đa 50 video. Private test của nguồn thường không có nhãn và chỉ dành cho dự đoán, không dùng để tính điểm.
+Tải và giải nén dữ liệu nguồn nếu cần, rồi trích mỗi video có nhãn thành mảng landmark `(T, 277)` trong `data/processed/visign/` cùng `manifest.csv`. Dùng `--limit 50` để chạy thử. Split private test của nguồn không có nhãn nên không dùng để tính điểm. Bỏ qua bước này nếu đã trích xong.
 
-Kết quả nằm trong `data/processed/visign/` cùng `manifest.csv`. Nếu đã trích landmark và chỉ muốn cập nhật dataset, không cần chạy bước này lần nữa.
-
-### 2. Tiền xử lý và chia train/validation/test
+### 2. Tiền xử lý và chia dữ liệu
 
 ```powershell
 python scripts/04_build_dataset.py
 ```
 
-Mặc định chỉ lấy split có nhãn `train`, loại mẫu không đạt ngưỡng phát hiện landmark, chuyển mỗi clip thành chuỗi 30 frame và chia theo group để các bản biến thể cùng video không rơi vào các tập khác nhau. Kết quả:
+Chỉ lấy split `train` có nhãn, loại mẫu không đạt ngưỡng phát hiện landmark, chuyển mỗi clip thành chuỗi 30 frame và chia **70% train / 15% validation / 15% test theo group** để các biến thể của cùng một video không rơi vào các tập khác nhau.
 
-- `data/processed/visign_ready.npz`: đặc trưng `X`, nhãn số `y`, `split`, `group` và đường dẫn mẫu.
-- `data/processed/labels.json`: thứ tự nhãn tương ứng với `y`.
-- `data/processed/build_report.json`: số mẫu, phân bố lớp và thống kê split/loại mẫu.
+| File | Nội dung |
+|---|---|
+| `data/processed/visign_ready.npz` | `X`, `y`, `split`, `group`, đường dẫn mẫu |
+| `data/processed/labels.json` | Thứ tự nhãn tương ứng với `y` |
+| `data/processed/build_report.json` | Số mẫu, phân bố lớp, thống kê split và mẫu bị loại |
 
-Tỷ lệ mặc định là 70% train, 15% validation, 15% test. Validation dùng để chọn checkpoint; test chỉ dùng báo cáo cuối. Kiểm tra `build_report.json` sau khi build để biết số mẫu thực tế và lớp nào thiếu dữ liệu.
+Hãy xem `build_report.json` để biết số mẫu thực tế và các lớp thiếu dữ liệu.
 
-### 3. Huấn luyện và so sánh LSTM/GRU
-
-Train cả hai mô hình trong một lần chạy trên cùng `visign_ready.npz`, split và cấu hình:
+### 3. Huấn luyện và so sánh LSTM / GRU
 
 ```powershell
 python scripts/07_train_sequence.py --model both --device cuda
 ```
 
-`both` chạy LSTM và GRU lần lượt, đặt lại cùng seed trước mỗi model, rồi lưu bảng so sánh ở `outputs/model_comparison.json` và `.csv`. Cả hai dùng cùng preprocessing, phép chuẩn hóa chỉ fit trên train và cùng các split. Có thể train riêng hoặc đặt thông số giống nhau rõ ràng:
+`both` huấn luyện LSTM rồi GRU, đặt lại cùng seed trước mỗi model và lưu bảng so sánh vào `outputs/model_comparison.json` / `.csv`. Mean/std chuẩn hoá chỉ fit trên train. Validation dùng để chọn checkpoint; **test chỉ dùng cho báo cáo cuối**.
 
-```powershell
-python scripts/07_train_sequence.py --model both --seed 0 --epochs 80 --device cuda
-```
+**Kết quả đầu ra**
 
-Mỗi lần train lưu checkpoint tốt nhất theo validation tại `models/lstm_best.pt` hoặc `models/gru_best.pt`. Checkpoint bao gồm kiến trúc, nhãn, mean/std và cấu hình train để suy luận. Báo cáo metric, classification report, confusion matrix và biểu đồ loss/accuracy/learning rate nằm trong `outputs/`.
+- `models/lstm_best.pt`, `models/gru_best.pt`: checkpoint tốt nhất theo validation, chứa kiến trúc, nhãn, mean/std và cấu hình train để suy luận.
+- `outputs/`: metric, classification report, confusion matrix, biểu đồ loss / accuracy / learning rate.
 
-Chạy smoke test nhanh trên một batch, không ghi đè checkpoint/báo cáo chính:
+**Tuỳ chọn thường dùng**
 
-```powershell
-python scripts/07_train_sequence.py --model both --epochs 1 --max-train-batches 1 --batch 8 --patience 1 --no-augment --device cpu --checkpoint-dir models/smoke --output-dir outputs/smoke
-```
-
-`scripts/10_train_lstm.py` vẫn được giữ làm lệnh tương thích; lệnh mới nên dùng trainer chung ở trên.
-
-### 4. Thử bằng camera hoặc video
-
-```powershell
-python scripts/11_webcam_demo.py --ckpt models/lstm_best.pt
-python scripts/11_webcam_demo.py --ckpt models/gru_best.pt
-```
-
-Mặc định demo tự bắt đầu ghi khi MediaPipe phát hiện tay, rồi dự đoán sau khi tay ra khỏi khung hình liên tục 12 frame. Có thể dùng `--release-frames` để đổi ngưỡng kết thúc, `--duration` để đặt giới hạn thời lượng, hoặc `--trigger space` để ghi thủ công bằng SPACE. `Q` thoát; `--camera 1` chọn camera khác. Để thử một clip đã quay:
-
-```powershell
-python scripts/11_webcam_demo.py --ckpt models/gru_best.pt --video "D:\videos\ky_hieu.mp4"
-```
-
-Mỗi clip/video đầu vào được xem là một ký hiệu. Demo dùng chung bước tiền xử lý landmark và chuẩn hóa đã lưu trong checkpoint. Kết quả chẩn đoán được lưu trong `outputs/predictions/`.
-
-## Cấu hình thường dùng
-
-Trainer hỗ trợ `--epochs`, `--batch`, `--lr`, `--hidden`, `--dropout`, `--patience`, `--seed`, `--device` và `--no-augment`. Ví dụ:
+| Tham số | Ý nghĩa |
+|---|---|
+| `--model {lstm,gru,both}` | Chọn mô hình huấn luyện |
+| `--epochs`, `--batch`, `--lr` | Số epoch, batch size, learning rate |
+| `--hidden`, `--dropout` | Kích thước ẩn, dropout |
+| `--patience` | Early stopping |
+| `--seed` | Seed ngẫu nhiên |
+| `--device {cuda,cpu}` | Thiết bị |
+| `--no-augment` | Tắt augmentation |
 
 ```powershell
 python scripts/07_train_sequence.py --model lstm --epochs 100 --batch 64 --seed 0
 ```
 
-`01_webcam_demo.py` và `02_record_samples.py` là các tiện ích bổ trợ; pipeline train và suy luận chính dùng các script ở trên.
+**Smoke test** (một batch, không ghi đè checkpoint/báo cáo chính):
 
-## Ứng dụng web nhận diện ký hiệu
+```powershell
+python scripts/07_train_sequence.py --model both --epochs 1 --max-train-batches 1 --batch 8 --patience 1 --no-augment --device cpu --checkpoint-dir models/smoke --output-dir outputs/smoke
+```
 
-Ứng dụng dùng một trang HTML/JavaScript tại `frontend/index.html`. Trang hỗ trợ camera qua WebSocket và tải video để dự đoán. Backend phát hiện tay bằng `LandmarkExtractor(image_mode=True)` và suy luận bằng cùng preprocessing/checkpoint như pipeline train. Confidence là xác suất phân loại, không đánh giá chất lượng kỹ thuật ký hiệu. Cần có ba model MediaPipe `.task` trong `models/` (tải bằng `python scripts/00_download_models.py`).
+> `scripts/10_train_lstm.py` được giữ để tương thích; lệnh mới nên dùng `07_train_sequence.py`.
 
-### Chạy backend
+### 4. Demo camera / video
+
+```powershell
+python scripts/11_webcam_demo.py --ckpt models/gru_best.pt
+python scripts/11_webcam_demo.py --ckpt models/lstm_best.pt
+python scripts/11_webcam_demo.py --ckpt models/gru_best.pt --video "D:\videos\ky_hieu.mp4"
+```
+
+Mặc định demo tự ghi khi MediaPipe phát hiện tay và dự đoán sau khi tay rời khung hình liên tục 12 frame. Mỗi clip/video được xem là **một ký hiệu**; tiền xử lý và chuẩn hoá giống hệt lúc train. Kết quả chẩn đoán lưu ở `outputs/predictions/`.
+
+| Tham số | Ý nghĩa |
+|---|---|
+| `--release-frames` | Số frame không thấy tay để kết thúc ghi |
+| `--duration` | Giới hạn thời lượng ghi |
+| `--trigger space` | Ghi thủ công bằng phím SPACE |
+| `--camera N` | Chọn camera khác |
+| `Q` | Thoát |
+
+## Ứng dụng web
+
+Camera qua WebSocket hoặc tải video lên để dự đoán. Backend dùng `LandmarkExtractor(image_mode=True)` và cùng tiền xử lý/checkpoint như pipeline train. Cần ba model MediaPipe `.task` trong `models/` (bước cài đặt đã tải).
+
+> Confidence là xác suất phân loại của mô hình, không đánh giá chất lượng kỹ thuật của ký hiệu.
+
+### Backend
 
 ```powershell
 cd backend
-..\.venv\Scripts\python.exe -m pip install -r requirements.txt
-..\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+pip install -r requirements.txt
+python -m uvicorn app.main:app --reload
 ```
 
-Nếu virtual environment nằm ngoài repo, dùng `python -m pip` và `python -m uvicorn` từ environment đã cài dependencies. Mặc định API tìm `models/gru_best.pt` và `models/lstm_best.pt`; các đường dẫn có thể đổi qua `VSL_GRU_MODEL_PATH` và `VSL_LSTM_MODEL_PATH` trong `backend/.env` (xem `.env.example`).
+Tài liệu API (Swagger UI): http://localhost:8000/docs
 
-Swagger UI: `http://localhost:8000/docs`. API gồm `GET /api/health`, `GET /api/models`, `GET /api/model/{key}`, `POST /api/predict/video` và WebSocket `/ws`. Upload clip mặc định tối đa 50 MB; giới hạn cấu hình bằng `VSL_MAX_UPLOAD_MB`.
+| Endpoint | Chức năng |
+|---|---|
+| `GET /api/health` | Kiểm tra trạng thái dịch vụ |
+| `GET /api/models` | Danh sách model khả dụng |
+| `GET /api/model/{key}` | Thông tin chi tiết một model |
+| `POST /api/predict/video` | Tải clip lên và nhận dự đoán |
+| `WS /ws` | Nhận diện từ camera theo thời gian thực |
 
-### Chạy frontend
+**Cấu hình** (đặt trong `backend/.env`, xem `.env.example`):
+
+| Biến | Mặc định / Ý nghĩa |
+|---|---|
+| `VSL_GRU_MODEL_PATH` | Mặc định `models/gru_best.pt` |
+| `VSL_LSTM_MODEL_PATH` | Mặc định `models/lstm_best.pt` |
+| `VSL_MAX_UPLOAD_MB` | Dung lượng upload tối đa, mặc định 50 |
+
+### Frontend
 
 Mở terminal thứ hai:
 
@@ -113,5 +161,16 @@ npm install
 npm run dev
 ```
 
-Mở `http://localhost:5173`, chọn model rồi nhấn **Bắt đầu**. Có thể chọn ghi một đoạn để dự đoán hoặc thử chế độ liên tục trên cửa sổ trượt. Tab video cho phép tải clip lên để phân loại. Vite chuyển tiếp API và WebSocket tới `localhost:8000`.
-# ViSignLanguage-Detection
+Mở http://localhost:5173, chọn model rồi nhấn **Bắt đầu**. Hai chế độ camera: ghi một đoạn rồi dự đoán, hoặc liên tục trên cửa sổ trượt. Tab video cho phép tải clip lên. Vite chuyển tiếp API và WebSocket tới `localhost:8000`.
+
+> Trình duyệt chỉ cho phép camera trên `localhost` hoặc HTTPS.
+
+## Lưu ý
+
+- Mọi so sánh LSTM/GRU nên dùng cùng split và seed; để kết luận chắc chắn, lặp lại với nhiều seed vì tập test nhỏ và nhiều lớp chỉ có vài mẫu.
+- Checkpoint phải khớp phiên bản tiền xử lý đã dùng để build dataset; nếu đổi tiền xử lý, hãy build lại dataset và train lại.
+- `01_webcam_demo.py` và `02_record_samples.py` chỉ là tiện ích bổ trợ.
+
+## Ghi nhận
+
+Dữ liệu: ViSignLanguage-Video (Hugging Face). Trích landmark: [MediaPipe](https://developers.google.com/mediapipe).
