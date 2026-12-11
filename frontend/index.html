@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VSL — Nhận diện ký hiệu</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1d2330; --muted:#667085; --line:#e3e6ec; --accent:#2f6fed; --ok:#12a150; --bad:#d92d20; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1218; --card:#181d27; --text:#e8ebf2; --muted:#98a2b3; --line:#2a3140; --accent:#6a9bff; --ok:#3ddc84; --bad:#ff6b5e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:center; flex-wrap:wrap; background:var(--card); }
+  header h1 { font-size:18px; margin:0; margin-right:auto; }
+  main { max-width:1000px; margin:20px auto; padding:0 16px; }
+  .tabs { display:flex; gap:8px; margin-bottom:14px; }
+  .tab { padding:8px 16px; border:1px solid var(--line); background:var(--card); color:var(--text); border-radius:8px; cursor:pointer; font-size:14px; }
+  .tab.active { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .grid { display:grid; grid-template-columns: minmax(0,1.3fr) minmax(0,1fr); gap:16px; }
+  @media (max-width:760px) { .grid { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  .card h2 { font-size:14px; margin:0 0 10px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  video { width:100%; border-radius:8px; background:#000; display:block; }
+  #cam { transform: scaleX(-1); }                     /* chỉ lật để XEM; frame gửi đi KHÔNG bị lật */
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:10px; }
+  label { font-size:13px; color:var(--muted); display:flex; align-items:center; gap:6px; }
+  select, input[type=number], input[type=file] { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--text); }
+  input[type=number] { width:70px; }
+  button { font:inherit; padding:8px 16px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  button.secondary { background:transparent; color:var(--accent); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .status { font-size:13px; color:var(--muted); margin-top:8px; min-height:18px; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--line); margin-right:4px; vertical-align:middle; }
+  .dot.on { background:var(--ok); }
+  .rec { color:var(--bad); font-weight:600; }
+  .top1 { font-size:26px; font-weight:700; margin:2px 0 2px; }
+  .bar { display:grid; grid-template-columns: 1fr 52px; gap:8px; align-items:center; margin:7px 0; font-size:14px; }
+  .bar .track { height:7px; background:var(--line); border-radius:4px; margin-top:4px; overflow:hidden; }
+  .bar .fill { height:100%; background:var(--accent); }
+  .bar.first .fill { background:var(--ok); }
+  .meta { font-size:12px; color:var(--muted); margin-top:10px; line-height:1.6; }
+  .err { color:var(--bad); font-size:14px; }
+  .hidden { display:none; }
+  .note { font-size:12px; color:var(--muted); margin-top:8px; line-height:1.5; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Nhận diện ngôn ngữ ký hiệu Việt Nam</h1>
+  <label>Model
+    <select id="model"></select>
+  </label>
+  <label title="Chỉ bật nếu dữ liệu train được trích với --flip">
+    <input type="checkbox" id="flip"> Lật frame (--flip)
+  </label>
+  <span id="modelInfo" class="note" style="margin:0"></span>
+</header>
+
+<main>
+  <div class="tabs">
+    <button class="tab active" data-tab="camera">Camera</button>
+    <button class="tab" data-tab="video">Tải video lên</button>
+  </div>
+
+  <!-- ===== CAMERA ===== -->
+  <section id="tab-camera" class="grid">
+    <div class="card">
+      <h2>Camera</h2>
+      <video id="cam" autoplay muted playsinline></video>
+      <div class="row">
+        <label>Chế độ
+          <select id="mode">
+            <option value="record">Ghi rồi dự đoán (khuyến nghị)</option>
+            <option value="live">Liên tục (thử nghiệm)</option>
+          </select>
+        </label>
+        <label id="durLabel">Ghi tối đa <input type="number" id="duration" value="5" min="1" max="30"> giây</label>
+        <label>Gửi <input type="number" id="fps" value="15" min="3" max="30"> khung/giây</label>
+        <label>Rộng <input type="number" id="width" value="640" min="160" max="1280" step="80"> px</label>
+      </div>
+      <div class="row">
+        <button id="btnStart">Bắt đầu</button>
+        <button id="btnStop" class="secondary" disabled>Dừng &amp; dự đoán</button>
+      </div>
+      <div class="status" id="camStatus">Nhấn "Bắt đầu" rồi thực hiện một ký hiệu trước camera.</div>
+      <div class="status">
+        <span class="dot" id="dotL"></span>tay trái &nbsp; <span class="dot" id="dotR"></span>tay phải
+        &nbsp;|&nbsp; <span id="frameCount">0</span> frame
+      </div>
+      <div class="note">Chế độ "Ghi rồi dự đoán" khớp cách demo <code>11_lstm_webcam_demo.py</code>: cả đoạn ghi được xem là một ký hiệu. Chế độ "Liên tục" dự đoán lại mỗi ~1 giây trên cửa sổ trượt; model được train trên clip ký hiệu rời nên kết quả có thể dao động. Cần HTTPS hoặc <code>localhost</code> để trình duyệt cho phép camera.</div>
+    </div>
+    <div class="card">
+      <h2>Kết quả</h2>
+      <div id="camResult" class="note">Chưa có kết quả.</div>
+    </div>
+  </section>
+
+  <!-- ===== VIDEO ===== -->
+  <section id="tab-video" class="grid hidden">
+    <div class="card">
+      <h2>Video</h2>
+      <video id="vidPreview" controls playsinline></video>
+      <div class="row">
+        <input type="file" id="file" accept="video/*">
+        <button id="btnPredict" disabled>Dự đoán</button>
+      </div>
+      <div class="status" id="vidStatus">Chọn một video chứa một ký hiệu.</div>
+      <div class="note">Cả video được xử lý như MỘT ký hiệu (giống <code>--video</code> của demo). Nếu video dài hoặc có nhiều ký hiệu, hãy cắt ngắn trước.</div>
+    </div>
+    <div class="card">
+      <h2>Kết quả</h2>
+      <div id="vidResult" class="note">Chưa có kết quả.</div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ---------- tabs ----------
+document.querySelectorAll('.tab').forEach(btn => btn.onclick = () => {
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b === btn));
+  for (const t of ['camera', 'video']) $('tab-' + t).classList.toggle('hidden', t !== btn.dataset.tab);
+});
+
+// ---------- models ----------
+async function loadModels() {
+  try {
+    const info = await (await fetch('/api/models')).json();
+    if (!info.models.length) { $('modelInfo').textContent = 'Không có checkpoint trong ' + info.models_dir; return; }
+    $('model').innerHTML = info.models.map(m => `<option value="${esc(m)}">${esc(m.toUpperCase())}</option>`).join('');
+    $('model').value = info.default;
+    $('modelInfo').textContent = 'Thiết bị: ' + info.device;
+    refreshModelInfo();
+  } catch (e) { $('modelInfo').textContent = 'Không kết nối được backend.'; }
+}
+async function refreshModelInfo() {
+  const key = $('model').value; if (!key) return;
+  $('modelInfo').textContent = 'Đang nạp model…';
+  try {
+    const r = await fetch('/api/model/' + encodeURIComponent(key));
+    const d = await r.json();
+    if (!r.ok) { $('modelInfo').innerHTML = '<span class="err">' + esc(d.detail) + '</span>'; return; }
+    const bits = [`${d.n_classes} lớp`, `in_dim ${d.in_dim}`, `seq ${d.seq_len}`];
+    if (d.stage) bits.push(d.stage);
+    if (typeof d.val_acc === 'number') bits.push('val acc ' + (d.val_acc * 100).toFixed(1) + '%');
+    $('modelInfo').textContent = bits.join(' · ');
+  } catch (e) { $('modelInfo').textContent = 'Lỗi nạp model.'; }
+}
+$('model').onchange = refreshModelInfo;
+
+// ---------- hiển thị kết quả ----------
+function renderResult(el, res) {
+  if (!res.ok) { el.innerHTML = `<div class="err">${esc(res.error || 'Không dự đoán được.')}</div>`; return; }
+  const top = res.top;
+  let html = `<div class="top1">${esc(top[0].label)}</div><div class="note" style="margin:0 0 8px">độ tin cậy ${(top[0].prob * 100).toFixed(1)}%</div>`;
+  html += top.map((t, i) => `<div class="bar ${i === 0 ? 'first' : ''}"><div>${esc(t.label)}<div class="track"><div class="fill" style="width:${(t.prob * 100).toFixed(1)}%"></div></div></div><div style="text-align:right">${(t.prob * 100).toFixed(1)}%</div></div>`).join('');
+  const meta = [];
+  if (res.model) meta.push('model: ' + res.model.toUpperCase());
+  if (res.n_frames != null) meta.push(`${res.n_frames} frame` + (res.span ? ` (đoạn dùng để dự đoán: ${res.span[0]}–${res.span[1]})` : ''));
+  if (res.duration_s != null) meta.push(`${res.duration_s}s @ ${res.fps} fps`);
+  if (res.detection) meta.push(`phát hiện tay ${(res.detection.hand_rate * 100).toFixed(0)}% (trái ${(res.detection.left_rate * 100).toFixed(0)}%, phải ${(res.detection.right_rate * 100).toFixed(0)}%), dáng người ${(res.detection.pose_rate * 100).toFixed(0)}%`);
+  if (res.seconds_processing != null) meta.push(`xử lý ${res.seconds_processing}s`);
+  if (res.auto_stopped) meta.push('đã tự dừng vì đạt giới hạn frame');
+  html += `<div class="meta">${meta.map(esc).join('<br>')}</div>`;
+  if (res.detection && res.detection.hand_rate < 0.5) html += `<div class="meta err">Tay được phát hiện ít (&lt;50%) — kết quả có thể kém tin cậy. Thử ánh sáng tốt hơn, tay rõ trong khung hình.</div>`;
+  el.innerHTML = html;
+}
+
+// ---------- camera ----------
+let stream = null, ws = null, capturing = false, waiting = false, waitSince = 0, startedAt = 0, timer = null, curMode = 'record';
+const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
+
+$('mode').onchange = () => $('durLabel').classList.toggle('hidden', $('mode').value === 'live');
+
+async function ensureCamera() {
+  if (stream) return;
+  stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+  $('cam').srcObject = stream;
+  await $('cam').play();
+}
+function grab() {                                     // KHÔNG lật gương: giống frame gốc mà demo đưa vào extractor
+  const v = $('cam'), w = Math.min(+$('width').value || 640, v.videoWidth), h = Math.round(w * v.videoHeight / v.videoWidth);
+  canvas.width = w; canvas.height = h; ctx.drawImage(v, 0, 0, w, h);
+  return new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.85));
+}
+function setDots(l, r) { $('dotL').classList.toggle('on', !!l); $('dotR').classList.toggle('on', !!r); }
+function setCamUI(running) { $('btnStart').disabled = running; $('btnStop').disabled = !running; $('mode').disabled = running; $('model').disabled = running; }
+
+async function startCamera() {
+  curMode = $('mode').value;
+  $('camResult').innerHTML = '<div class="note">Đang chờ…</div>';
+  try { await ensureCamera(); } catch (e) { $('camStatus').innerHTML = '<span class="err">Không mở được camera: ' + esc(e.message) + '</span>'; return; }
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const q = new URLSearchParams({ model: $('model').value, flip: $('flip').checked ? '1' : '0', fps: $('fps').value || '15' });
+  ws = new WebSocket(`${proto}://${location.host}/ws?${q}`);
+  try { await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('không kết nối được WebSocket')); }); }
+  catch (e) { $('camStatus').innerHTML = '<span class="err">' + esc(e.message) + '</span>'; return; }
+  ws.onmessage = onMessage;
+  ws.onclose = () => { if (capturing) { capturing = false; setCamUI(false); $('camStatus').textContent = 'Mất kết nối tới backend.'; } };
+  ws.send(JSON.stringify({ cmd: curMode === 'live' ? 'live' : 'start' }));
+  capturing = true; waiting = false; startedAt = performance.now(); setCamUI(true); $('frameCount').textContent = '0';
+  captureLoop();
+  const maxSec = +$('duration').value || 5;
+  timer = setInterval(() => {
+    const el = (performance.now() - startedAt) / 1000;
+    if (curMode === 'record') {
+      $('camStatus').innerHTML = `<span class="rec">● Đang ghi</span> ${el.toFixed(1)}s / ${maxSec}s`;
+      if (el >= maxSec) stopCamera();
+    } else {
+      $('camStatus').innerHTML = `<span class="rec">● Đang chạy liên tục</span> ${el.toFixed(0)}s`;
+    }
+  }, 100);
+}
+async function captureLoop() {
+  while (capturing) {
+    const t0 = performance.now();
+    if (waiting && t0 - waitSince > 4000) waiting = false;          // ack bị mất: tránh kẹt
+    if (!waiting && ws && ws.readyState === 1) {
+      const blob = await grab();
+      if (capturing && ws.readyState === 1) { waiting = true; waitSince = performance.now(); ws.send(blob); }
+    }
+    const period = 1000 / (+$('fps').value || 15);
+    await sleep(Math.max(0, period - (performance.now() - t0)));
+  }
+}
+async function stopCamera() {
+  if (!capturing) return;
+  capturing = false; clearInterval(timer);
+  $('btnStop').disabled = true;
+  for (let i = 0; i < 40 && waiting; i++) await sleep(50);           // chờ frame cuối được xử lý
+  if (curMode === 'record') { $('camStatus').textContent = 'Đang dự đoán…'; ws.send(JSON.stringify({ cmd: 'stop' })); }
+  else { ws.close(); setCamUI(false); $('camStatus').textContent = 'Đã dừng.'; setDots(false, false); }
+}
+function onMessage(ev) {
+  const m = JSON.parse(ev.data);
+  if (m.type === 'frame') { waiting = false; $('frameCount').textContent = m.n; setDots(m.left, m.right); }
+  else if (m.type === 'result') {
+    renderResult($('camResult'), m); setCamUI(false); setDots(false, false);
+    $('camStatus').textContent = m.ok ? 'Xong. Nhấn "Bắt đầu" để thử lại.' : 'Không dự đoán được.';
+    ws.close();
+  } else if (m.type === 'prediction') { renderResult($('camResult'), m); }
+  else if (m.type === 'error') {
+    if (capturing) { $('camStatus').innerHTML = '<span class="err">' + esc(m.message) + '</span>'; }
+    else { $('camResult').innerHTML = '<div class="err">' + esc(m.message) + '</div>'; setCamUI(false); }
+  }
+}
+$('btnStart').onclick = startCamera;
+$('btnStop').onclick = stopCamera;
+
+// ---------- video ----------
+$('file').onchange = () => {
+  const f = $('file').files[0];
+  $('btnPredict').disabled = !f;
+  if (f) { $('vidPreview').src = URL.createObjectURL(f); $('vidStatus').textContent = f.name + ' (' + (f.size / 1048576).toFixed(1) + ' MB)'; }
+};
+$('btnPredict').onclick = async () => {
+  const f = $('file').files[0]; if (!f) return;
+  const fd = new FormData();
+  fd.append('file', f); fd.append('model', $('model').value); fd.append('flip', $('flip').checked);
+  $('btnPredict').disabled = true; $('vidStatus').textContent = 'Đang trích landmark và dự đoán (có thể mất vài chục giây)…';
+  $('vidResult').innerHTML = '<div class="note">Đang xử lý…</div>';
+  try {
+    const r = await fetch('/api/predict/video', { method: 'POST', body: fd });
+    const d = await r.json();
+    if (!r.ok) { $('vidResult').innerHTML = '<div class="err">' + esc(d.detail || 'Lỗi không xác định') + '</div>'; $('vidStatus').textContent = 'Thất bại.'; }
+    else { renderResult($('vidResult'), d); $('vidStatus').textContent = 'Xong.'; }
+  } catch (e) { $('vidResult').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }
+  $('btnPredict').disabled = false;
+};
+
+loadModels();
+</script>
+</body>
+</html>

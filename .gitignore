@@ -1,0 +1,12 @@
+__pycache__/
+.venv/
+*.task
+data/raw/*
+data/processed/*
+!data/**/.gitkeep
+
+*.png
+data/webcam/*
+
+outputs/
+models/
